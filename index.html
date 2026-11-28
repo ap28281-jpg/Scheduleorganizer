@@ -23,7 +23,8 @@
   --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
 }
 *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;background:var(--bg);color:var(--ink)}
+html,body{margin:0;background:var(--bg);color:var(--ink);overscroll-behavior:none}
+body{touch-action:manipulation}
 body{font:15px/1.5 "Noto Sans KR",-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;overflow-x:clip;
   background-image:linear-gradient(rgba(255,255,255,.022) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.022) 1px,transparent 1px);
   background-size:24px 24px}
@@ -171,6 +172,11 @@ main.withpal{padding-bottom:calc(env(safe-area-inset-bottom) + 150px)}
 .note{font-size:12px;color:var(--muted);line-height:1.6;margin:6px 2px}
 .act{display:block;width:100%;text-align:left;padding:14px 12px;border-radius:12px;font-size:15px}
 .act:active{background:var(--panel2)}
+.gcg{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.gcg button{padding:7px 11px;border-radius:9px;border:1px solid var(--line);color:var(--muted);font-size:13px}
+.gcg button.on{color:var(--ink);border-color:var(--ink)}
+.gcg i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px}
+.gcs{display:block;margin:6px auto 0;font-size:12px;color:var(--muted);padding:4px 8px}
 .act + .act{border-top:1px solid var(--line);border-radius:0}
 .toast{pointer-events:none;position:fixed;left:50%;bottom:170px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;font-size:13.5px;z-index:30;display:none;max-width:86vw;text-align:center;font-weight:500}
 @media (prefers-reduced-motion:reduce){.chk{transition:none}}
@@ -199,6 +205,7 @@ main.withpal{padding-bottom:calc(env(safe-area-inset-bottom) + 150px)}
     <div class="obs">
       <button class="btn primary" id="toObs">옵시디언으로 보내기</button>
       <div class="sub" id="obsTarget"></div>
+      <button class="gcs" id="gcStatus" style="display:none"></button>
     </div>
   </section>
 
@@ -256,6 +263,12 @@ main.withpal{padding-bottom:calc(env(safe-area-inset-bottom) + 150px)}
   <div class="field"><label>볼트 이름 (비워두면 마지막에 연 볼트)</label><input id="vault" placeholder="예: 재민노트"></div>
   <div class="field"><label>폴더</label><input id="folder" placeholder="05 Daily Note"></div>
   <div class="field"><label>노트 이름 (이 노트 하나에 날짜별로 이어 붙어요)</label><input id="noteName" placeholder="일정"></div>
+  <h3>구글 캘린더 연동</h3>
+  <div class="field"><label>Apps Script 웹 앱 URL</label><input id="gcUrl" placeholder="https://script.google.com/macros/s/…/exec"></div>
+  <div class="field"><label>비밀번호 (스크립트에 적은 SECRET과 같게)</label><input id="gcKey" placeholder="예: jaemin-1234"></div>
+  <div class="field"><label>캘린더에 보낼 분류</label><div class="gcg" id="gcGroups"></div></div>
+  <div class="prow"><button class="btn ghost" id="gcTest">연결 테스트</button><button class="btn ghost" id="gcAll">앞으로의 계획 모두 보내기</button></div>
+  <p class="note">‘계획’ 블록이 ‘블록 플래너’라는 별도 캘린더로 자동 반영돼요(계획이 없는 날은 실제 기록). 칠하고 몇 초 뒤, 또는 앱을 닫을 때 보내고, 오프라인이면 다음에 열 때 보내요. 구글 캘린더에서 직접 고친 내용은 앱으로 돌아오지 않고, 그날을 앱에서 다시 고치면 앱 내용으로 덮어써요.</p>
   <h3>백업</h3>
   <div class="prow"><button class="btn ghost" id="backup">백업 내려받기</button><button class="btn ghost" id="restoreBtn">백업 불러오기</button></div>
   <input type="file" id="restore" accept="application/json" style="display:none">
@@ -296,6 +309,8 @@ let db = (()=>{ try{ const s=localStorage.getItem(KEY); if(s){ const d=JSON.pars
 db.sent = db.sent || {}; db.settings = db.settings || {};
 if(!db.settings.note){ db.settings.folder='05 Daily Note'; db.settings.note='일정'; }
 db.habits = db.habits || []; db.hchecks = db.hchecks || {};
+db.gcDirty = db.gcDirty || {}; db.gcSynced = db.gcSynced || {};
+if(!db.settings.gcGroups) db.settings.gcGroups = ['study','sched','life','rest'];
 function save(){ try{ localStorage.setItem(KEY, JSON.stringify(db)); }catch(e){} }
 
 /* ---------- dates ---------- */
@@ -389,7 +404,7 @@ let cells=[];
 
 function renderDay(){
   document.querySelectorAll('.seg button').forEach(b=>b.classList.toggle('on', b.dataset.mode===mode));
-  renderSummary(); paintCells(); renderPalette(); renderObsTarget();
+  renderSummary(); paintCells(); renderPalette(); renderObsTarget(); renderGcStatus();
 }
 function renderSummary(){
   const s=stats(getDay(cur)); const lay = mode==='plan'? s.P : s.A; let h;
@@ -430,13 +445,13 @@ document.querySelectorAll('.seg button').forEach(b=>b.onclick=()=>{ mode=b.datas
 
 /* painting */
 function pushUndo(){ const dd=day(cur); undoStack.push({d:cur,plan:dd.plan.slice(),actual:dd.actual.slice()}); if(undoStack.length>40) undoStack.shift(); }
-$('undoBtn').onclick=()=>{ const u=undoStack.pop(); if(!u){toast('되돌릴 게 없어요');return;} db.days[u.d]={plan:u.plan,actual:u.actual}; cur=u.d; save(); render(); };
+$('undoBtn').onclick=()=>{ const u=undoStack.pop(); if(!u){toast('되돌릴 게 없어요');return;} db.days[u.d]={plan:u.plan,actual:u.actual}; cur=u.d; markDirty(u.d); save(); render(); };
 const bval = () => brush==='erase'? null : brush;
 function needBrush(){ if(!brush){ toast('아래에서 활동(또는 지우개)을 먼저 골라주세요'); return false; } return true; }
 function tapCell(i){
   if(!needBrush()) return; pushUndo();
   const a=day(cur)[L()]; a[i] = (brush!=='erase' && a[i]===brush)? null : bval();
-  save(); renderSummary(); paintCells();
+  markDirty(cur); save(); renderSummary(); paintCells();
 }
 let painting=null;
 function startPaint(i){ if(!needBrush()) return false; pushUndo(); painting={start:i,snap:day(cur)[L()].slice()}; extendPaint(i); return true; }
@@ -444,7 +459,7 @@ function extendPaint(i){
   if(!painting) return; const a=Math.min(painting.start,i), b=Math.max(painting.start,i);
   const arr=painting.snap.slice(), v=bval(); for(let k=a;k<=b;k++) arr[k]=v; day(cur)[L()]=arr; paintCells();
 }
-function endPaint(){ painting=null; save(); renderSummary(); }
+function endPaint(){ painting=null; markDirty(cur); save(); renderSummary(); }
 function idxAt(x,y){ const el=document.elementFromPoint(x,y); return el && el.classList.contains('cell') ? +el.dataset.i : null; }
 const grid=$('grid'); let t0=null, m0=null;
 grid.addEventListener('touchstart', e=>{
@@ -486,7 +501,7 @@ $('moreList').addEventListener('click', async e=>{
   else if(a==='fill'){ const dd=day(cur); if(!dd.plan.some(Boolean)){ toast('계획이 비어 있어요'); return; } pushUndo(); dd.actual=dd.actual.map((v,i)=>v||dd.plan[i]); toast('빈 칸을 계획대로 채웠어요. 다르게 보낸 칸만 고치면 돼요'); }
   else if(a==='copyMd'){ const t=buildMarkdown(); try{ await navigator.clipboard.writeText(t); toast('복사했어요'); }catch(_){ const ta=document.createElement('textarea'); ta.value=t; document.body.appendChild(ta); ta.select(); try{document.execCommand('copy');toast('복사했어요');}catch(__){toast('복사에 실패했어요');} ta.remove(); } return; }
   else if(a==='dlMd'){ download(cur+' 일정.md', buildMarkdown(), 'text/markdown'); return; }
-  save(); render();
+  markDirty(cur); save(); render();
 });
 
 /* ================= WEEK ================= */
@@ -641,8 +656,8 @@ function download(name,text,type){ const a=document.createElement('a'); a.href=U
 /* ================= SETTINGS ================= */
 function openSheet(id){ $('sbg').style.display='block'; $(id).style.display='block'; }
 function closeSheets(){ $('sbg').style.display='none'; $('setSheet').style.display='none'; $('moreSheet').style.display='none'; }
-function openSet(){ renderPresetList(); $('vault').value=db.settings.vault||''; $('folder').value=db.settings.folder||''; $('noteName').value=db.settings.note||''; openSheet('setSheet'); }
-function closeSet(){ db.settings.vault=$('vault').value.trim(); db.settings.folder=$('folder').value.trim(); db.settings.note=$('noteName').value.trim()||'일정'; save(); closeSheets(); render(); }
+function openSet(){ renderPresetList(); $('vault').value=db.settings.vault||''; $('folder').value=db.settings.folder||''; $('noteName').value=db.settings.note||''; $('gcUrl').value=db.settings.gcUrl||''; $('gcKey').value=db.settings.gcKey||''; renderGcGroups(); openSheet('setSheet'); }
+function closeSet(){ db.settings.vault=$('vault').value.trim(); db.settings.folder=$('folder').value.trim(); db.settings.note=$('noteName').value.trim()||'일정'; readGc(); save(); closeSheets(); render(); if(Object.keys(db.gcDirty).length) scheduleSync(800); }
 $('setBtn').onclick=openSet; $('closeSet').onclick=closeSet;
 $('sbg').onclick=()=>{ if($('setSheet').style.display==='block') closeSet(); else closeSheets(); };
 const gopts = sel => GORDER.map(g=>'<option value="'+g+'"'+(g===sel?' selected':'')+'>'+GROUPS[g].name+'</option>').join('');
@@ -651,20 +666,98 @@ function renderPresetList(){
   $('plist').innerHTML = GORDER.map(g=>db.presets.filter(p=>!p.archived&&p.group===g).map(p=>
     '<div class="prow" data-id="'+p.id+'"><i style="width:9px;height:9px;border-radius:2px;flex:none;background:'+GROUPS[p.group].c+'"></i><input value="'+esc(p.name)+'" data-f="name"><select data-f="group">'+gopts(p.group)+'</select><button class="x">삭제</button></div>').join('')).join('');
 }
-$('plist').addEventListener('change', e=>{ const r=e.target.closest('.prow'), p=preset(r.dataset.id); if(e.target.dataset.f==='name'){ const v=e.target.value.trim(); if(v) p.name=v; } else p.group=e.target.value; save(); renderPresetList(); });
+$('plist').addEventListener('change', e=>{ const r=e.target.closest('.prow'), p=preset(r.dataset.id); if(e.target.dataset.f==='name'){ const v=e.target.value.trim(); if(v) p.name=v; } else p.group=e.target.value; markPresetDirty(p.id); save(); renderPresetList(); });
 $('plist').addEventListener('click', e=>{ if(!e.target.classList.contains('x')) return; const p=preset(e.target.closest('.prow').dataset.id); p.archived=true; if(brush===p.id) brush=null; save(); renderPresetList(); toast('‘'+p.name+'’ 삭제 (지난 기록은 유지)'); });
 $('addP').onclick=()=>{ const n=$('newName').value.trim(); if(!n){ toast('이름을 적어주세요'); return; } const p={id:'p'+Date.now().toString(36),group:$('newGroup').value,name:n}; db.presets.push(p); brush=p.id; $('newName').value=''; save(); renderPresetList(); toast('‘'+n+'’ 추가했어요'); };
 $('backup').onclick=()=>download('블록플래너-백업-'+todayStr()+'.json', JSON.stringify(db), 'application/json');
 $('restoreBtn').onclick=()=>$('restore').click();
-$('restore').onchange=e=>{ const f=e.target.files[0]; if(!f) return; f.text().then(t=>{ const d=JSON.parse(t); if(!d.presets||!d.days) throw 0; db=d; db.sent=db.sent||{}; db.habits=db.habits||[]; db.hchecks=db.hchecks||{}; db.settings=db.settings||{}; save(); render(); renderPresetList(); toast('백업을 불러왔어요'); }).catch(()=>toast('백업 파일을 읽지 못했어요')); e.target.value=''; };
+$('restore').onchange=e=>{ const f=e.target.files[0]; if(!f) return; f.text().then(t=>{ const d=JSON.parse(t); if(!d.presets||!d.days) throw 0; db=d; db.sent=db.sent||{}; db.habits=db.habits||[]; db.hchecks=db.hchecks||{}; db.settings=db.settings||{}; db.gcDirty=db.gcDirty||{}; db.gcSynced=db.gcSynced||{}; if(!db.settings.gcGroups) db.settings.gcGroups=['study','sched','life','rest']; save(); render(); renderPresetList(); toast('백업을 불러왔어요'); }).catch(()=>toast('백업 파일을 읽지 못했어요')); e.target.value=''; };
+
+
+/* ================= GOOGLE CALENDAR ================= */
+// 구글 캘린더 색상 번호: 10=초록(바질) 9=파랑(블루베리) 5=노랑(바나나) 8=회색(흑연) 3=보라(포도)
+const GC_COLOR = {study:'10', sched:'9', life:'5', rest:'8', sleep:'3'};
+const gcOn = () => !!(db.settings.gcUrl && db.settings.gcKey);
+function markDirty(d){ if(!gcOn()) return; db.gcDirty[d] = Date.now(); scheduleSync(); }
+function markPresetDirty(pid){
+  if(!gcOn()) return; const t=todayStr();
+  Object.entries(db.days).forEach(([d,dd])=>{ if(d>=t && (dd.plan.includes(pid)||dd.actual.includes(pid))) db.gcDirty[d]=Date.now(); });
+  scheduleSync();
+}
+function dayPayload(d){
+  const dd=getDay(d)||{plan:[],actual:[]}, src = dd.plan.some(Boolean)? dd.plan : dd.actual;
+  const start=parse(d).getTime(), M=60000, groups=db.settings.gcGroups||[];
+  const events = runs(src).map(r=>({r,p:preset(r.id)})).filter(x=>x.p && groups.includes(x.p.group)).map(({r,p})=>({
+    title:p.name, start:start+r.s*SLOT*M, end:start+r.e*SLOT*M, color:GC_COLOR[p.group], desc:'블록 플래너 · '+GROUPS[p.group].name
+  }));
+  return {date:d, dayStart:start, events};
+}
+async function gcPost(body, keepalive){
+  const res = await fetch(db.settings.gcUrl, {method:'POST', body:JSON.stringify(Object.assign({key:db.settings.gcKey}, body)), keepalive:!!keepalive, redirect:'follow'});
+  const j = await res.json(); if(!j.ok) throw new Error(j.error==='key' ? '비밀번호가 달라요' : (j.error||'실패')); return j;
+}
+let syncTimer=null, syncing=false;
+function scheduleSync(ms){ if(!gcOn()) return; clearTimeout(syncTimer); syncTimer=setTimeout(()=>syncNow(false), ms==null?2500:ms); renderGcStatus(); }
+async function syncNow(keepalive){
+  if(syncing || !gcOn()) return;
+  const dates=Object.keys(db.gcDirty).sort(); if(!dates.length) return;
+  if(!navigator.onLine){ db.gcErr='오프라인'; renderGcStatus(); return; }
+  syncing=true; renderGcStatus();
+  const batch=dates.slice(0,7), stamp={}; batch.forEach(d=>stamp[d]=db.gcDirty[d]);
+  try{
+    await gcPost({action:'sync', days:batch.map(dayPayload)}, keepalive);
+    batch.forEach(d=>{ if(db.gcDirty[d]===stamp[d]) delete db.gcDirty[d]; db.gcSynced[d]=Date.now(); });
+    db.gcErr=null;
+  }catch(e){ db.gcErr = (e && e.message) || '실패'; }
+  syncing=false; save(); renderGcStatus();
+  if(!db.gcErr && Object.keys(db.gcDirty).length) scheduleSync(400);
+}
+function renderGcStatus(){
+  const b=$('gcStatus'); if(!b) return;
+  if(!gcOn()){ b.style.display='none'; return; }
+  b.style.display='';
+  const hhmm = t => new Date(t).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'});
+  if(syncing) b.textContent='📅 구글 캘린더에 반영 중…';
+  else if(db.gcDirty[cur] && db.gcErr) b.innerHTML='<span style="color:#ff7b72">⚠ 캘린더 반영 실패 ('+esc(db.gcErr)+') · 눌러서 다시</span>';
+  else if(db.gcDirty[cur]) b.textContent='⏳ 구글 캘린더 반영 대기';
+  else if(db.gcSynced[cur]) b.innerHTML='<span style="color:var(--accent)">📅 구글 캘린더 반영됨 · '+hhmm(db.gcSynced[cur])+'</span>';
+  else b.textContent='📅 구글 캘린더 연결됨';
+}
+$('gcStatus').onclick=()=>{ if(!db.gcDirty[cur]) db.gcDirty[cur]=Date.now(); db.gcErr=null; syncNow(false); };
+function renderGcGroups(){
+  const g=db.settings.gcGroups||[];
+  $('gcGroups').innerHTML=GORDER.map(k=>'<button data-g="'+k+'" class="'+(g.includes(k)?'on':'')+'"><i style="background:'+GROUPS[k].c+'"></i>'+GROUPS[k].name+'</button>').join('');
+}
+$('gcGroups').addEventListener('click', e=>{
+  const b=e.target.closest('[data-g]'); if(!b) return; const g=db.settings.gcGroups||(db.settings.gcGroups=[]);
+  const i=g.indexOf(b.dataset.g); if(i<0) g.push(b.dataset.g); else g.splice(i,1); save(); renderGcGroups();
+});
+function readGc(){ db.settings.gcUrl=$('gcUrl').value.trim(); db.settings.gcKey=$('gcKey').value.trim(); }
+$('gcTest').onclick=async ()=>{
+  readGc(); save(); if(!gcOn()){ toast('URL과 비밀번호를 먼저 적어주세요'); return; }
+  toast('연결 확인 중…');
+  try{ const j=await gcPost({action:'ping'}); toast('연결됐어요 ✔ 캘린더: '+(j.calendar||'블록 플래너')); }
+  catch(e){ toast('연결 실패: '+((e&&e.message)||'URL을 확인해주세요')); }
+};
+$('gcAll').onclick=()=>{
+  readGc(); save(); if(!gcOn()){ toast('URL과 비밀번호를 먼저 적어주세요'); return; }
+  const t=todayStr(); let n=0;
+  Object.entries(db.days).forEach(([d,dd])=>{ if(d>=t && (dd.plan.some(Boolean)||dd.actual.some(Boolean))){ db.gcDirty[d]=Date.now(); n++; } });
+  save(); if(!n){ toast('보낼 계획이 없어요'); return; } db.gcErr=null; syncNow(false); toast(n+'일치 계획을 보내는 중…');
+};
 
 /* ================= MISC ================= */
 let tt; function toast(m){ const t=$('toast'); t.textContent=m; t.style.display='block'; clearTimeout(tt); tt=setTimeout(()=>t.style.display='none',2300); }
 function scrollToNow(){ if(cur!==todayStr()) return; const r=grid.children[Math.max(0,new Date().getHours()-2)]; if(r) window.scrollTo({top:r.getBoundingClientRect().top+window.scrollY-120,behavior:'smooth'}); }
 setInterval(()=>{ if(!painting && view==='day') paintCells(); }, 60000);
-document.addEventListener('visibilitychange', ()=>{ if(!document.hidden && !painting) render(); });
+document.addEventListener('visibilitychange', ()=>{
+  if(document.hidden){ if(Object.keys(db.gcDirty).length) syncNow(true); }
+  else { if(!painting) render(); if(Object.keys(db.gcDirty).length) scheduleSync(1200); }
+});
+window.addEventListener('online', ()=>scheduleSync(800));
 
 render(); setTimeout(scrollToNow,120);
+if(Object.keys(db.gcDirty).length) scheduleSync(1500);
 try{ if('serviceWorker' in navigator && location.protocol==='https:') navigator.serviceWorker.register('sw.js').catch(()=>{}); }catch(e){}
 }
 </script>

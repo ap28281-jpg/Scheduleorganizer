@@ -1,5 +1,5 @@
 // 오프라인에서도 열리도록 앱 파일을 캐시합니다. 앱을 고친 뒤에는 VERSION 숫자를 올려주세요.
-const VERSION = 'bp-v3';
+const VERSION = 'bp-v4';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
